@@ -7,6 +7,7 @@ from pathlib import Path
 
 import polars as pl
 
+from cs2ta.analysis import events_for_round
 from cs2ta.frames import column, missing, nulls
 from cs2ta.radar import Radar
 from cs2ta.round_context import color_index
@@ -22,11 +23,59 @@ def _number(value):
     return round(number, 3) if math.isfinite(number) else None
 
 
+def _spectator_score(rounds: pl.DataFrame, target: int) -> list[int] | None:
+    """Use only a continuous sequence of official rounds with known winners."""
+    score = None
+    expected = None
+    for row in rounds.sort("start_tick").iter_rows(named=True):
+        number = row.get("official_round_number")
+        if row.get("warmup") is True:
+            if row["round_id"] == target:
+                return None
+            continue
+        if number == 1:
+            score, expected = [0, 0], 1
+        sides = [row.get("team_a_side"), row.get("team_b_side")]
+        if score is not None and (number != expected or set(sides) != {2, 3}):
+            score = None
+        if row["round_id"] == target:
+            return score
+        if score is not None:
+            winner = row.get("winner")
+            if winner not in sides:
+                score = None
+            else:
+                score[sides.index(winner)] += 1
+                expected += 1
+    return None
+
+
+def _spectator_round(events: pl.DataFrame, rounds: pl.DataFrame, row: dict, anchor: int) -> dict:
+    kinds = {"player_death", "bomb_planted", "bomb_defused", "bomb_exploded"}
+    log = []
+    if {"tick", "event_type"}.issubset(events.columns):
+        observed = events_for_round(nulls(events), row).filter(pl.col("event_type").is_in(kinds))
+        for event in observed.sort("tick", maintain_order=True).iter_rows(named=True):
+            entry = {"tick": int(event["tick"]) - anchor, "kind": event["event_type"]}
+            for field in ("user_steamid", "user_name", "attacker_name", "weapon"):
+                if not missing(event.get(field)):
+                    entry[field] = str(event[field])
+            log.append(entry)
+    winner = _number(row.get("winner"))
+    return {
+        "events": log,
+        "score": _spectator_score(rounds, row["round_id"]),
+        "winner": winner if winner in {2, 3} else None,
+        "freezeEnd": None if missing(row.get("freeze_end_tick")) else int(row["freeze_end_tick"]) - anchor,
+    }
+
+
 def playback_payload(
     states_by_round: dict[int, pl.DataFrame], rounds: pl.DataFrame, tick_step: int,
     radar: Radar | None = None, images: dict[str, Path] | None = None,
     alignment: str = "freeze_end",
     *, utility_tracks: pl.DataFrame | None = None, events: pl.DataFrame | None = None,
+    spectator_events: pl.DataFrame | None = None,
 ) -> dict:
     if alignment not in {"round_start", "freeze_end"} or tick_step < 1:
         raise ValueError("回放对齐方式或采样间隔无效。")
@@ -107,10 +156,12 @@ def playback_payload(
                               "fallback": fallback, "tracks": tracks,
                               "teamASide": _number(row.get("team_a_side")),
                               "teamBSide": _number(row.get("team_b_side")),
-                              "teamAName": str(row.get("team_a_name", "队伍 A")),
-                              "teamBName": str(row.get("team_b_name", "队伍 B")),
+                              "teamAName": str(row.get("team_a_name") or "队伍 A"),
+                              "teamBName": str(row.get("team_b_name") or "队伍 B"),
                               "isOvertime": bool(row["is_overtime"]) if not missing(row.get("is_overtime")) else None,
                               "officialRound": _number(row.get("official_round_number"))})
+        if spectator_events is not None and len(states_by_round) == 1:
+            output_rounds[-1]["spectator"] = _spectator_round(spectator_events, rounds, row, anchor)
     if radar:
         bounds = [0, 0, 1024, 1024]
     elif not all(math.isfinite(value) for value in bounds):

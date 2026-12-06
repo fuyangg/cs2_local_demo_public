@@ -159,7 +159,7 @@ def create_app(root: Path | None = None) -> FastAPI:
                 {rid: read_parquet(path) for rid, path in paths.items()}, round_frame,
                 tick_step, spec, images, alignment,
                 utility_tracks=read_parquet(utility_path) if include_utility else None,
-                events=events if include_utility else None)
+                events=events if include_utility else None, spectator_events=events)
             return {"match_id": match_id, **payload}
 
     return app

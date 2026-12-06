@@ -43,6 +43,36 @@ def test_freeze_end_alignment_and_explicit_fallback():
     assert data["rounds"][1]["anchor"] == 500
 
 
+def test_spectator_events_use_round_ticks_and_score_tracks_teams_after_side_switch():
+    rounds = rounds_fixture().with_columns(
+        pl.Series("official_round_number", [1, 2]),
+        pl.Series("team_a_side", [2, 3]),
+        pl.Series("team_b_side", [3, 2]),
+        pl.Series("winner", [2, 2]),
+    )
+    events = pl.DataFrame([
+        {"tick": 128, "event_type": "player_death"},
+        {"tick": 520, "event_type": "bomb_defused", "user_steamid": "123"},
+        {"tick": 505, "event_type": "bomb_planted", "user_steamid": "124"},
+        {"tick": 503, "event_type": "flashbang_detonate"},
+    ], strict=False)
+    data = playback_payload({2: states_fixture(500)}, rounds, 16, spectator_events=events)
+    selected = data["rounds"][0]
+    assert selected["utilities"] == []
+    assert selected["spectator"] == {
+        "events": [
+            {"tick": 5, "kind": "bomb_planted", "user_steamid": "124"},
+            {"tick": 20, "kind": "bomb_defused", "user_steamid": "123"},
+        ],
+        "score": [1, 0], "winner": 2, "freezeEnd": None,
+    }
+    partial = playback_payload({2: states_fixture(500)}, rounds.tail(1), 16, spectator_events=events)
+    assert partial["rounds"][0]["spectator"]["score"] is None
+    overlay = playback_payload({1: states_fixture(), 2: states_fixture(500)}, rounds, 16,
+                               spectator_events=events)
+    assert all("spectator" not in item for item in overlay["rounds"])
+
+
 def test_payload_projection_does_not_mutate_original_states():
     states = states_fixture()
     before = states.clone()
