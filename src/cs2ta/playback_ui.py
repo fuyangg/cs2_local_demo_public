@@ -83,9 +83,13 @@ def render_round_player(destination: Path, demo: str, rounds: pl.DataFrame,
         utility = read_round_window(utility_path, chosen_rounds) if show_utility and utility_path.is_file() else None
         if show_utility and utility is None:
             st.info("点击上方加载按钮，解析道具飞行轨迹；当前仍可查看已有爆开事件。")
-        events = read_round_window(destination / "events.parquet", chosen_rounds) if show_utility else None
+        event_path = destination / "events.parquet"
+        events = read_round_window(event_path, chosen_rounds) if show_utility or (
+            len(selected) == 1 and event_path.is_file()
+        ) else None
         payload = playback_payload(states, rounds, step, spec, images, anchor,
-                                   utility_tracks=utility, events=events)
+                                   utility_tracks=utility, events=events if show_utility else None,
+                                   spectator_events=events)
         if any(item["fallback"] for item in payload["rounds"]):
             st.warning("部分回合缺少冻结结束 Tick，已使用回合开始；对应回合在播放器内标有提示。")
         st.caption("3. 点击播放，或拖动时间轴查看。地图可调大小、缩放和全屏；点击玩家旁的“单看”可聚焦一人。")

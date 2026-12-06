@@ -120,6 +120,11 @@ def test_http_enqueues_only_and_worker_builds_queryable_replay(backend):
     assert response.json()["match_id"] == mid
     assert [r["anchor"] for r in response.json()["rounds"]] == [116, 216]
     assert len(response.json()["players"]) == 10
+    assert all("spectator" not in row for row in response.json()["rounds"])
+    single = client.get(f"/api/matches/{mid}/playback?round_ids=1&tick_step=16")
+    assert single.status_code == 200
+    assert "spectator" in single.json()["rounds"][0]
+    assert single.json()["rounds"][0]["utilities"] == []
     assert FixtureParser.calls.count("positions") == 1
 
     assert client.get(url + "&include_utility=true").status_code == 409

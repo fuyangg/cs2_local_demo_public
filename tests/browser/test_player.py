@@ -50,6 +50,53 @@ def test_drag_renders_before_mouse_release_without_network(page, tmp_path):
     assert requests == []
 
 
+def test_single_round_spectator_keeps_log_roster_and_map_in_sync_when_seeking(page):
+    rounds = pl.DataFrame([{
+        "round_id": 1, "official_round_number": 1, "start_tick": 100,
+        "freeze_end_tick": 100, "end_tick": 140, "winner": 2,
+        "team_a_side": 2, "team_b_side": 3,
+    }])
+    states = pl.DataFrame([
+        {"tick": tick, "steamid": pid, "name": name, "x": 100. * side, "y": 100., "z": 0.,
+         "is_alive": pid == "1" or tick < 116, "health": 100 if pid == "1" or tick < 116 else 0,
+         "team_num": side}
+        for tick in (100, 116, 132, 140)
+        for pid, name, side in (("1", "Alice", 2), ("2", "Bob", 3))
+    ])
+    events = pl.DataFrame([
+        {"tick": 108, "event_type": "player_death", "user_steamid": "2", "attacker_name": "Alice", "weapon": "ak47"},
+        {"tick": 127, "event_type": "bomb_planted", "user_steamid": "1"},
+    ], strict=False)
+    page.set_content(playback_html(playback_payload({1: states}, rounds, 16, spectator_events=events)))
+    expect = playwright.expect
+    canvas = page.locator("#map")
+    bob = page.locator('[data-spectator-player="2"]')
+    timeline = page.locator("#timeline")
+
+    def seek(tick):
+        timeline.evaluate("(input, tick) => {input.value = tick; input.dispatchEvent(new Event('input'));}", tick)
+        expect(canvas).to_have_attribute("data-render-tick", str(tick))
+
+    seek(8)  # Before the next position sample reports Bob's death.
+    expect(bob).to_have_attribute("data-alive", "no")
+    expect(canvas).to_have_attribute("data-visible-markers", "1")
+    expect(page.locator("#eventLog")).to_contain_text("Alice → Bob · ak47")
+    seek(40)
+    expect(page.locator("#spectatorScore")).to_contain_text("1 : 0")
+    expect(page.locator("#eventLog")).to_contain_text("回合结束 · T 获胜")
+    page.get_by_role("button", name="Alice 安放炸弹").click()
+    expect(canvas).to_have_attribute("data-render-tick", "27")
+    expect(page.locator("#spectatorPhase")).to_contain_text("炸弹已安放")
+    seek(7)
+    expect(bob).to_contain_text("100 HP")
+    expect(canvas).to_have_attribute("data-visible-markers", "2")
+    expect(page.locator("#eventLog")).to_have_text("暂无比赛事件")
+    expect(page.locator("#spectatorScore")).to_contain_text("0 : 0")
+    page.locator("#spectatorMode").uncheck()
+    expect(page.locator("#eventPanel")).to_be_hidden()
+    expect(canvas).to_have_attribute("data-visible-markers", "2")
+
+
 def test_play_pause_end_loop_overlay_and_player_filters(page, tmp_path):
     open_player(page, tmp_path)
     canvas = page.locator("canvas")
